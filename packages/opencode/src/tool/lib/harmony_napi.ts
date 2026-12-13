@@ -22,7 +22,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import { DEVECO_DEFAULTS, getTaskDefaultModelMap } from "@/plugin/deveco-models"
 import { devecoAuth, ACCESS_TOKEN_EXPIRES_MS } from "@/plugin/deveco"
 
-function addon() {
+function addon(): typeof import("@deveco-codegenie/mcp-bridge") | null {
   const execDir = path.dirname(process.execPath)
   // 1. vendor directory (npm / production mode)
   const vendorMarker = path.join(execDir, "..", "vendor", "mcp-bridge-native", "package.json")
@@ -37,10 +37,25 @@ function addon() {
     return r("./napi_bridge.node") as typeof import("@deveco-codegenie/mcp-bridge")
   }
   // 3. node_modules (dev mode)
-  return createRequire(import.meta.url)("@deveco-codegenie/mcp-bridge")
+  try {
+    return createRequire(import.meta.url)("@deveco-codegenie/mcp-bridge") as typeof import("@deveco-codegenie/mcp-bridge")
+  } catch {
+    // No native build for this platform (e.g. linux-x64). Resolve lazily at call time.
+    return null
+  }
 }
 
-const bridge = addon()
+let bridgeImpl: typeof import("@deveco-codegenie/mcp-bridge") | null | undefined
+function bridge(): typeof import("@deveco-codegenie/mcp-bridge") {
+  if (bridgeImpl === undefined) bridgeImpl = addon()
+  if (!bridgeImpl) {
+    throw new Error(
+      "HarmonyOS native bridge (mcp-bridge) is not available for this platform; DevEco native tools are disabled.",
+    )
+  }
+  return bridgeImpl
+}
+
 const log = Log.create({ service: "harmony-napi" })
 
 let gate: Promise<void> = Promise.resolve()
@@ -137,7 +152,7 @@ async function runInit(worktree: string) {
   fs.mkdirSync(logDir, { recursive: true })
   const { baseURL, apiKey, modelName } = await resolveUIVerifyParams(worktree)
   log.info("ui_verification model", { baseURL, modelName })
-  await bridge.init(logDir, worktree, devecoHome, baseURL, apiKey, modelName)
+  await bridge().init(logDir, worktree, devecoHome, baseURL, apiKey, modelName)
 }
 
 /** Re-runs native bridge init when worktree changes or deveco token expires. */
@@ -162,13 +177,13 @@ export async function callHarmonyNapiTool(params: {
   args: Record<string, unknown>
 }): Promise<unknown> {
   await ensureInitialized(params.worktree)
-  const resultJson = await bridge.callTool(params.toolName, JSON.stringify(params.args))
+  const resultJson = await bridge().callTool(params.toolName, JSON.stringify(params.args))
   return JSON.parse(resultJson as string)
 }
 
 export async function listTools(worktree: string): Promise<unknown> {
   await ensureInitialized(worktree)
-  return JSON.parse(bridge.listTools())
+  return JSON.parse(bridge().listTools())
 }
 
 export async function callTool(
@@ -181,7 +196,7 @@ export async function callTool(
 
 export async function napiBridgeStop(): Promise<void> {
   try {
-    await bridge?.stop?.();
+    await bridgeImpl?.stop?.();
   } catch (error) {
 
   }
